@@ -213,9 +213,11 @@ def main():
     cats = [c for c in (opts.get("categories") or CATEGORIES) if c in CATEGORIES] or CATEGORIES
     days = max(1, min(int(opts.get("days") or 1), KEEP_DAYS))
 
-    # 榜单是「每天 18:30 出前一天」的，所以默认从昨天往前抓
-    today = datetime.date.today()
-    want = [(today - datetime.timedelta(days=d)).strftime("%Y-%m-%d") for d in range(1, days + 1)]
+    # 红狐按北京时间 18:30 同步前一日榜单。
+    now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    offset = 2 if (now.hour, now.minute) < (18, 30) else 1
+    latest = now.date() - datetime.timedelta(days=offset)
+    want = [(latest - datetime.timedelta(days=i)).isoformat() for i in range(days)]
 
     try:
         key = api_key()
@@ -235,15 +237,18 @@ def main():
             pass
 
     notes = []
-    ok_pairs = set()
+    received = 0
+    successful_requests = 0
     for date in want:
         bucket = {r["pid"]: r for r in archive["byDate"].get(date, [])}
         got = 0
         for cat in cats:
             try:
                 items = pull(key, cat, date)
-                merge_day(bucket, normalize(cat, items, date))
-                ok_pairs.add((date, cat))
+                fresh = normalize(cat, items, date)
+                merge_day(bucket, fresh)
+                received += len(fresh)
+                successful_requests += 1
                 got += 1
             except Exception as e:                      # noqa: BLE001 单分类失败不影响整体
                 notes.append(f"{date} {cat}: {type(e).__name__} {str(e)[:60]}")
@@ -253,7 +258,14 @@ def main():
                 r["key"] = f"公众号@{date}#{r['pid']}"
             archive["byDate"][date] = rows
 
-    keep = sorted(archive["byDate"].keys())[-KEEP_DAYS:]
+    if not received:
+        message = f"{'、'.join(want)} 暂无可用榜单文章" if successful_requests else "所有分类采集失败"
+        if notes:
+            message += "。" + notes[0]
+        print(message, file=sys.stderr)
+        return 1
+
+    keep = sorted(day for day, rows in archive["byDate"].items() if rows)[-KEEP_DAYS:]
     archive["byDate"] = {d: archive["byDate"][d] for d in keep}
     archive["dates"] = keep
     archive["fetchedAt"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
